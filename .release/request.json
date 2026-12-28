@@ -1,8 +1,5 @@
 {
-  "version": "1.74",
-  "version_code": 21,
-  "download_url": "",
-  "status": "published",
-  "published_release": "https://github.com/nghialcvn/ID-Vault-Releases/releases/tag/v1.74",
-  "apk_sha256": "71eebb19fe4347d084240567b8e96f6e44c7bb89fcb6e2baa7a9cf32d9ca216a"
+  "status": "retired",
+  "publication": "private-source-workflow",
+  "latest_release": "https://github.com/nghialcvn/ID-Vault-Releases/releases/latest"
 }
