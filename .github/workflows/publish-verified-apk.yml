@@ -15,11 +15,73 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Read release request without replaying completed requests
+        id: request
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          manifest = json.loads(Path(".release/request.json").read_text())
+          status = manifest.get("status", "pending")
+          assert status in ("pending", "published", "retired"), "Unknown release request status"
+          if status == "retired":
+              assert manifest == {
+                  "status":"retired",
+                  "publication":"private-source-workflow",
+                  "latest_release":"https://github.com/nghialcvn/ID-Vault-Releases/releases/latest"
+              }, "Retired request must not contain a pinned release or download URL"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write("publish=" + str(status == "pending").lower() + "\n")
+          print("Request status:", status, "| Existing releases are not replayed")
+          PY
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
+      - name: Validate current public update without publishing
+        if: steps.request.outputs.publish == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > "$RUNNER_TEMP/current-release.json"
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          root=Path(os.environ["RUNNER_TEMP"])
+          release=json.loads((root/"current-release.json").read_text())
+          assert not release["draft"] and not release["prerelease"]
+          tag=release["tag_name"]
+          assert re.fullmatch(r"v[0-9]+(\.[0-9]+){1,2}",tag)
+          version=tag[1:]
+          name=f"id-vault-v{version}.apk"
+          matches=[a for a in release["assets"] if a["name"]==name and a["state"]=="uploaded"]
+          assert len(matches)==1
+          asset=matches[0]
+          digest=asset["digest"]
+          assert re.fullmatch(r"sha256:[0-9a-f]{64}",digest) and 0<asset["size"]<=200*1024*1024
+          url=f"https://github.com/nghialcvn/ID-Vault-Releases/releases/download/{tag}/{name}"
+          assert asset["browser_download_url"]==url
+          (root/"latest-url.txt").write_text(url)
+          (root/"latest-sha.txt").write_text(digest[7:]+"  "+str(root/"latest.apk")+"\n")
+          (root/"latest-version.txt").write_text(version)
+          print("PUBLIC LATEST", tag, name, asset["size"], digest)
+          PY
+          # Public updater needs no token; download directly with HTTPS redirects.
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 --max-time 120 --output "$RUNNER_TEMP/latest.apk" "$(cat "$RUNNER_TEMP/latest-url.txt")"
+          sha256sum --check "$RUNNER_TEMP/latest-sha.txt"
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SIGNER=$(find "$SDK/build-tools" -type f -name apksigner | sort -V | tail -1)
+          test -n "$SIGNER"
+          "$SIGNER" verify --print-certs "$RUNNER_TEMP/latest.apk" > "$RUNNER_TEMP/latest-signing.txt"
+          grep -F '183e40a0c136eaaecddeb4bff7af467095cd52f70feb85539dc980b3e3a6ffa1' "$RUNNER_TEMP/latest-signing.txt"
+          "${SIGNER%/*}/aapt" dump badging "$RUNNER_TEMP/latest.apk" > "$RUNNER_TEMP/latest-badging.txt"
+          grep -F "name='com.idvault.app'" "$RUNNER_TEMP/latest-badging.txt"
+          grep -F "versionName='$(cat "$RUNNER_TEMP/latest-version.txt")'" "$RUNNER_TEMP/latest-badging.txt" > /dev/null
+          echo 'PASS: Public latest APK downloaded without credentials, SHA-256, signing key and package/version verified; no release created.'
       - name: Fetch and verify the already-tested APK
+        if: steps.request.outputs.publish == 'true'
         shell: bash
         run: |
           python3 - <<'PY'
@@ -69,6 +131,7 @@ jobs:
               env.write(f'RELEASE_APK={apk_path}\n')
           PY
       - name: Publish verified APK using this repository token
+        if: steps.request.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
